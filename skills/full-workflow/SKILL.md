@@ -5,7 +5,7 @@ description: 一键式全流程开发——从 brainstorming 到实现到验证�
 
 # FullWorkFlow — 全流程编排
 
-一键完成：brainstorming → spec review → 复杂度分析 → 实现 → plan review → 验证 → rework → 文档。全程使用 subagent，主会话仅做编排。
+一键完成：brainstorming → spec review → 复杂度分析 → 实现 → plan review → 验证 → rework → 文档。全程使用 subagent，主会话仅做编排。对于复杂需求支持螺旋式开发——先实现最小闭环，再逐圈扩展。
 
 **开始时宣布：** "使用 full-workflow 技能，启动全流程开发。"
 
@@ -28,11 +28,14 @@ digraph full_workflow {
     "Phase 1: Brainstorming" [shape=box style=filled fillcolor="#cce5ff"];
     "Phase 1.5: Spec Review" [shape=diamond style=filled fillcolor="#e2d5f1"];
     "Phase 2: how-to-do" [shape=box style=filled fillcolor="#fff3cd"];
+    "Phase 2.5: Spiral Review" [shape=diamond style=filled fillcolor="#fce4ec"];
     "Phase 3A: TDD 直做" [shape=box style=filled fillcolor="#d4edda"];
     "Phase 3B1: Writing Plans" [shape=box style=filled fillcolor="#d4edda"];
     "Phase 3B1.5: Plan Review" [shape=diamond style=filled fillcolor="#e2d5f1"];
     "Phase 3B2: how-to-do" [shape=box style=filled fillcolor="#fff3cd"];
     "Phase 3B3: 执行" [shape=box style=filled fillcolor="#d4edda"];
+    "Phase 3S: 螺旋执行循环" [shape=box style=filled fillcolor="#e1f5fe"];
+    "Phase 4S: 集成 Review" [shape=box style=filled fillcolor="#fce4ec"];
     "Phase 4: Review + Verify" [shape=box style=filled fillcolor="#f8d7da"];
     "全部通过?" [shape=diamond];
     "Phase 5: Rework" [shape=box style=filled fillcolor="#e2e3e5"];
@@ -46,6 +49,10 @@ digraph full_workflow {
 
     "Phase 2: how-to-do" -> "Phase 3A: TDD 直做" [label="简单"];
     "Phase 2: how-to-do" -> "Phase 3B1: Writing Plans" [label="复杂"];
+    "Phase 2: how-to-do" -> "Phase 2.5: Spiral Review" [label="needs_spirals"];
+
+    "Phase 2.5: Spiral Review" -> "Phase 3S: 螺旋执行循环" [label="PASS"];
+    "Phase 2.5: Spiral Review" -> "Phase 2: how-to-do" [label="NEEDS_REWORK (≤3)"];
 
     "Phase 3A: TDD 直做" -> "Phase 4: Review + Verify";
 
@@ -54,6 +61,10 @@ digraph full_workflow {
     "Phase 3B1.5: Plan Review" -> "Phase 3B2: how-to-do" [label="PASS"];
     "Phase 3B2: how-to-do" -> "Phase 3B3: 执行";
     "Phase 3B3: 执行" -> "Phase 4: Review + Verify";
+
+    "Phase 3S: 螺旋执行循环" -> "Phase 4S: 集成 Review";
+    "Phase 4S: 集成 Review" -> "Phase 6: Documentation" [label="通过"];
+    "Phase 4S: 集成 Review" -> "Phase 5: Rework" [label="Critical issues"];
 
     "Phase 4: Review + Verify" -> "全部通过?";
     "全部通过?" -> "Phase 5: Rework" [label="否（≤5次, 3级升级）"];
@@ -101,21 +112,55 @@ digraph full_workflow {
   4. 推荐的下一步方向
   5. 等待用户指示
 
-## 阶段 2: how-to-do（复杂度判断）
+## 阶段 2: how-to-do（复杂度判断 + 螺旋评估）
 
-**目标：** 分析 spec，预估上下文消耗，选择执行策略
+**目标：** 分析 spec，预估上下文消耗，选择执行策略，评估是否需要螺旋式开发
 
-1. 读取 prompt 模板：`how-to-do-prompt.md`
+1. 读取 prompt 模板：`how-to-do-prompt.md` 和 `spiral-planner-prompt.md`
 2. 用 `general-purpose` subagent 派发，传入：
    - spec 文件路径
    - 分析阶段标记：`spec`
-3. 期望输出：`{ "complexity": "simple" | "complex", "next_skill": "tdd" | "writing-plans", "reason": "..." }`
+3. 期望输出：`{ "complexity": "simple" | "complex" | "spiral", "next_skill": "tdd" | "writing-plans" | "spiral", "spiral_plan_path": "..." | null, "spiral_count": N | 0, "reason": "..." }`
+
+### 路由决策
+
+| 复杂度 | 策略 |
+|--------|------|
+| `simple` | TDD 直做（阶段 3A） |
+| `complex` | Writing Plans（阶段 3B1） |
+| `spiral` | 螺旋模式（阶段 2.5 → 阶段 3S） |
 
 ### 60% 红线规则
 
 - **< 40% 可用上下文** → 简单，TDD 直做
 - **40%-60%** → 边界情况，保守选 writing-plans
-- **> 60%** → 必须拆分，选 writing-plans
+- **> 60%** → 必须拆分，选 writing-plans 或 spiral
+
+**螺旋判断由 AI 基于需求结构综合决定，不设硬性阈值。** 详见 `spiral-planner-prompt.md`。
+
+## 阶段 2.5: Spiral Review（仅 spiral 路径）
+
+**目标：** 轻量审查螺旋计划的合理性
+
+**此阶段仅在 Phase 2 返回 spiral 时执行。** 加载编排逻辑：读取 `spiral-orchestrator.md`，按其中定义的 Phase 2.5 执行。
+
+简要说明：
+1. 读取 prompt 模板：`spiral-review-prompt.md`
+2. 用 `general-purpose` subagent 派发审查螺旋计划
+3. 审查维度：最小闭环完整性 + 圈间依赖合理性
+4. 期望输出：`{ "verdict": "PASS" | "NEEDS_REWORK", ... }`
+5. PASS → AskUserQuestion（自动模式 or 关键节点 Review）→ 进入阶段 3S
+6. NEEDS_REWORK → 回到 Phase 2 重新规划螺旋（最多 3 轮）
+
+## 阶段 3S: 螺旋执行循环（仅 spiral 路径）
+
+**此阶段仅在 Spiral Review 通过后执行。** 详细编排逻辑见 `spiral-orchestrator.md`。
+
+简要说明：
+- 对每一圈螺旋，执行：Plan → Plan Review → how-to-do → Execute → Code Review + Verification → Rework → Contract Freeze → Checkpoint
+- 每一圈内部复用现有的 writing-plans、plan-review、how-to-do、execute、code-review、verification、rework 流程
+- 最后一圈完成后，执行集成 Review（`integration-review-prompt.md`）
+- 集成 Review 通过 → 阶段 6 Documentation
 
 ## 阶段 3A: TDD 直通实现（简单路径）
 
